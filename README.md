@@ -1,4 +1,4 @@
-<p align="center"><img src="utools/logo.png" alt="fundoc" width="160" height="160"></p>
+<p align="center"><img src="https://farfarfun.com/brand/png/icon/fundoc-256.png" alt="fundoc" width="160" height="160"></p>
 
 # 落笔成章 · FunDoc
 
