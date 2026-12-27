@@ -645,11 +645,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   line-height: 1.68;
 }
 
+/* 即时渲染模式收起源码后，由外层标记裁切，避免内部产生不可见的滚动区。 */
+:root .vditor-ir__node:not(.vditor-ir__node--expand) > .vditor-ir__marker--pre > code {
+  overflow: visible;
+}
+
 /* 「跟随界面」（设置里的默认项）：底色换成我们自己的灰阶，只留 hljs 的语法着色。 */
 :root[data-code-theme='follow'] .vditor-reset pre > code {
   background: var(--code-bg);
   border-color: var(--border-strong);
 }
+
+:root .vditor-ir__preview .vditor-linenumber__rows > span { height: auto !important; }
+:root[data-code-theme='follow'] .vditor-linenumber__rows > span::before { color: var(--muted); }
+:root[data-code-theme='follow'][data-theme='light'] .hljs-keyword { color: #ae2539; }
+:root[data-code-theme='follow'][data-theme='light'] .hljs-built_in { color: #994405; }
 
 /* 行内代码。原来是 rgba(27, 31, 35, .05)，在白底上勉强能看出来，换成灰纸面就
    彻底消失了 —— 得用一个实色。 */
@@ -1095,6 +1105,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .doc-head .icon-btn-split { width: auto; min-width: 48px; gap: 4px; font-size: 13px; white-space: nowrap; }
 :root .vditor-toolbar > .vditor-toolbar__item { padding: 0; }
 @container (max-width: 580px) {
+  /* Vditor 只在初次高亮时量行号高度，软换行后不再对齐。 */
+  :root .vditor-ir__preview > code.vditor-linenumber { padding-left: 1em !important; }
+  :root .vditor-ir__preview .vditor-linenumber__rows { display: none; }
+  :root .vditor-ir__preview > code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
   .doc-path { display: none; }
   .doc-head { gap: 2px; padding-inline: 5px; }
 }
