@@ -118,7 +118,7 @@ export function collectAssetIds(markdown: string): string[] {
 export function removeAssets(assetIds: string[]): void {
   for (const assetId of assetIds) {
     const doc = host.db.get(assetDocId(assetId));
-    if (doc) host.db.remove(doc);
+    if (doc && host.db.remove(doc)?.error) throw new Error('图片清理失败');
     const url = blobUrls.get(assetId);
     if (url) {
       URL.revokeObjectURL(url);

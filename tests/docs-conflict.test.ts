@@ -9,6 +9,8 @@ const docs = useDocs();
 
 beforeEach(() => {
   resetStorage();
+  docs.deleted.value = [];
+  docs.importResult.value = null;
   docs.state.metas = [{
     _id: 'meta@local', nodeId: 'local', type: 'doc', parentId: null, name: '笔记',
     order: 1, createdAt: 1, updatedAt: 1,
@@ -36,7 +38,7 @@ it('副本保存失败时保留本机草稿与冲突，缩短正文后可以重�
   expect(docs.state.conflict).toBeNull();
 });
 
-it('删除冲突副本时保留原文引用的图片，回收副本独有的图片', async () => {
+it('删除副本时保护可撤销的图片，下一次删除才回收未引用附件', async () => {
   const shared = storeAsset(new Uint8Array([1]), 'image/png');
   const local = storeAsset(new Uint8Array([2]), 'image/png');
   const remote = `![图](fundoc-asset://${shared})`;
@@ -49,7 +51,12 @@ it('删除冲突副本时保留原文引用的图片，回收副本独有的图�
   await docs.deleteNode(copy.nodeId);
 
   expect(host.db.getAttachment(assetDocId(shared))).toEqual(new Uint8Array([1]));
+  expect(await docs.cleanOrphanAssets()).toBe(0);
+  expect(host.db.getAttachment(assetDocId(local))).toEqual(new Uint8Array([2]));
+  const next = await docs.createNode('doc', null, { open: false });
+  await docs.deleteNode(next!);
   expect(host.db.getAttachment(assetDocId(local))).toBeNull();
+  expect(host.db.getAttachment(assetDocId(shared))).toEqual(new Uint8Array([1]));
 });
 
 it('清理图片时也保护冲突中尚未写入正文的图片', async () => {
@@ -149,4 +156,72 @@ it('连续触发相同提示文案时会重置自动消失定时器，不被旧�
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('整棵目录可撤销且不覆盖新文档，最后一篇删除时清空编辑区', async () => {
+  docs.state.conflict = null;
+  docs.state.metas = [];
+  docs.state.activeNodeId = null;
+  docs.state.dirty = false;
+  const dir = await docs.createNode('dir', null, { name: '资料' });
+  const doc = await docs.createNode('doc', dir, { name: '原文', markdown: '修改前' });
+  docs.setKeywords(doc!, true, ['关键词']);
+  docs.setMarkdown('刚写完');
+  expect(docs.currentRevisions.value[0].markdown).toBe('修改前');
+  await docs.deleteNode(dir!);
+  expect(docs.state.metas).toHaveLength(0);
+  expect(docs.state.markdown).toBe('');
+  expect(docs.deleted.value).toHaveLength(2);
+  await docs.createNode('dir', null, { name: '资料' });
+  docs.undoDelete();
+  const folder = docs.state.metas.find(m => m.name === '资料 (2)')!;
+  const child = docs.state.metas.find(m => m.parentId === folder.nodeId)!;
+  expect(child.keywords).toEqual(['关键词']);
+  expect(child.nodeId).not.toBe(doc);
+  expect(await loadBody(child.nodeId)).toBe('刚写完');
+  expect(docs.deleted.value).toHaveLength(0);
+});
+
+it('同步冲突时阻止删除，删除元数据出错也能还原正文', async () => {
+  saveBody('local', '远端版本');
+  await docs.deleteNode('local');
+  expect(docs.state.markdown).toBe('本机草稿');
+  expect(await loadBody('local')).toBe('远端版本');
+  docs.resolveConflictKeepLocal();
+  expect(docs.currentRevisions.value[0].markdown).toBe('远端版本');
+  const original = host.db.remove;
+  const spy = vi.spyOn(host.db, 'remove').mockImplementation(doc => {
+    const id = typeof doc === 'string' ? doc : doc._id;
+    return id.startsWith('meta@') ? { id, error: true } : original(doc);
+  });
+  try {
+    await docs.deleteNode('local');
+    expect(docs.state.notice).toContain('删除失败');
+    expect(await loadBody('local')).toBe('本机草稿');
+    expect(docs.deleted.value).toHaveLength(0);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('导入明细允许仅重试失败文件', async () => {
+  docs.state.conflict = null;
+  const read = vi.fn().mockRejectedValueOnce(new Error('读取失败')).mockResolvedValue('乙');
+  await docs.importDocuments([
+    { name: '甲.md', read: async () => '甲' },
+    { name: '别的.txt', read: async () => '跳过' },
+    { name: '乙.markdown', read },
+  ]);
+  expect(docs.importResult.value).toMatchObject({ imported: ['甲.md'], skipped: ['别的.txt'] });
+  await docs.importDocuments(docs.importResult.value!.failed);
+  expect(docs.importResult.value).toMatchObject({ imported: ['乙.markdown'], failed: [] });
+  expect(docs.state.metas.filter(m => m.name === '甲')).toHaveLength(1);
+});
+
+it('未同步到正文时取消导出，不生成空文档备份', async () => {
+  docs.state.conflict = null;
+  docs.state.dirty = false;
+  await docs.exportNode(null);
+  expect(docs.state.notice).toContain('正文不完整');
+  expect(docs.state.notice).toContain('取消导出');
 });

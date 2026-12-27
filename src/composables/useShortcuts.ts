@@ -82,7 +82,7 @@ export function formatKeys(keys: string): string {
  * 轮到它，所以捕获阶段先拿到事件，命中后 stopPropagation 就能保证不会被双重处理。
  */
 export function useShortcuts() {
-  const { state, activeMeta, flush, createNode, exportNode, printActive } = useDocs();
+  const { state, activeMeta, togglePane, flush, createNode, exportNode, printActive } = useDocs();
   const { open: paletteOpen, openPalette, closePalette } = useSearch();
 
   const togglePalette = () => (paletteOpen.value ? closePalette() : openPalette());
@@ -99,8 +99,8 @@ export function useShortcuts() {
     newDir: () => createNode('dir', activeMeta.value?.parentId ?? null),
     export: () => exportNode(state.activeNodeId),
     print: () => printActive(),
-    toggleTree: () => void (state.settings.treeVisible = !state.settings.treeVisible),
-    toggleOutline: () => void (state.settings.outlineVisible = !state.settings.outlineVisible),
+    toggleTree: () => togglePane('treeVisible'),
+    toggleOutline: () => togglePane('outlineVisible'),
     cycleMode: () => {
       const next = (MODE_CYCLE.indexOf(state.settings.mode) + 1) % MODE_CYCLE.length;
       state.settings.mode = MODE_CYCLE[next];
@@ -108,6 +108,7 @@ export function useShortcuts() {
   };
 
   function onKeyDown(event: KeyboardEvent): void {
+    if (document.querySelector('dialog[open]')) return;
     // 输入法组合期间不抢键：中文输入时按下的键属于候选框。
     if (event.isComposing) return;
     // Ctrl 和 Cmd 都认：Mac 用户按 ⌘，其他平台按 Ctrl。

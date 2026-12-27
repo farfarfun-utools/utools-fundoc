@@ -200,33 +200,12 @@ export function createEditor(
 }
 
 const TOOLBAR = [
-  'emoji',
-  'headings',
-  'bold',
-  'italic',
-  'strike',
-  '|',
-  'list',
-  'ordered-list',
-  'check',
-  '|',
-  'quote',
-  'code',
-  'inline-code',
-  'table',
-  'link',
-  'upload',
-  '|',
-  'undo',
-  'redo',
-  '|',
-  'edit-mode',
-  'both',
-  'preview',
-  'outdent',
-  'indent',
-  '|',
-  'fullscreen',
+  'undo', 'redo', 'headings', 'bold', 'italic', 'list', 'link', 'upload', 'edit-mode',
+  {
+    name: 'more',
+    toolbar: ['strike', 'ordered-list', 'check', 'quote', 'code', 'inline-code', 'table',
+      'emoji', 'both', 'preview', 'outdent', 'indent', 'fullscreen'],
+  },
 ];
 
 /**

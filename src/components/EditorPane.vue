@@ -4,6 +4,7 @@
 // 这里同时充当应用顶栏（面板开关、设置入口都在这条上）—— uTools 的窗口不高，
 // 再单独占一行 42px 不划算。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import FileActions from './FileActions.vue';
 import Icon from './Icon.vue';
 import { createEditor, type EditorHandle } from '../composables/useEditor';
 import { useDocs } from '../composables/useDocs';
@@ -19,11 +20,7 @@ const {
   flush,
   renameNode,
   notify,
-  exportNode,
-  printActive,
-  copyActiveAsImage,
-  exportActiveAsImage,
-  importDocuments,
+  togglePane,
 } = useDocs();
 
 const hostEl = ref<HTMLElement | null>(null);
@@ -44,19 +41,8 @@ function onTitleEnter(event: KeyboardEvent): void {
   (event.target as HTMLInputElement).blur();
 }
 
-function onGlobalKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && downloadMenu.value) {
-    event.preventDefault();
-    downloadMenu.value = null;
-  }
-}
-
-onMounted(() => {
-  build();
-  globalThis.addEventListener('keydown', onGlobalKeydown);
-});
+onMounted(build);
 onBeforeUnmount(() => {
-  globalThis.removeEventListener('keydown', onGlobalKeydown);
   flush();
   editor?.destroy();
   editor = null;
@@ -117,49 +103,17 @@ function commitTitle(event: Event): void {
   if (!meta) return;
   renameNode(meta.nodeId, input.value);
   // renameNode 会忽略空标题，这时绑定值没变、Vue 不会回填 DOM，输入框会一直空着。
-  input.value = meta.name;
+  input.value = activeMeta.value?.name ?? meta.name;
 }
 
 /** 正文体积，超过 800KB 时在状态位上提醒 —— 单条文档上限是 1MB。 */
 function sizeLabel(bytes: number | undefined): string {
   if (!bytes) return '';
+  if (bytes < 1024) return `${bytes} B`;
   const kb = bytes / 1024;
   return kb < 1024 ? `${Math.round(kb)} KB` : `${(kb / 1024).toFixed(2)} MB`;
 }
 
-/** 下载下拉菜单的位置。null = 收起。 */
-const downloadMenu = ref<{ x: number; y: number } | null>(null);
-const downloadBtn = ref<HTMLElement | null>(null);
-const importInput = ref<HTMLInputElement | null>(null);
-
-async function chooseImport(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement;
-  const files = Array.from(input.files ?? []);
-  input.value = '';
-  await importDocuments(files.map((file) => ({ name: file.name, read: () => file.text() })));
-}
-
-/**
- * 展开 / 收起下载菜单。
- *
- * 菜单得 Teleport 到 body（顶栏有 overflow 裁剪），所以位置要自己量：贴在按钮下沿，
- * 右边缘和按钮右边缘对齐 —— 这几个按钮都挨着窗口右侧，左对齐会把菜单顶出屏幕。
- */
-function toggleDownloadMenu(): void {
-  if (downloadMenu.value) {
-    downloadMenu.value = null;
-    return;
-  }
-  const box = downloadBtn.value?.getBoundingClientRect();
-  if (!box) return;
-  downloadMenu.value = { x: box.right, y: box.bottom + 4 };
-}
-
-/** 选了菜单里的某一项：先收起菜单再干活，免得耗时的出图期间菜单还挂在那儿。 */
-function runFromMenu(action: () => void): void {
-  downloadMenu.value = null;
-  action();
-}
 </script>
 
 <template>
@@ -169,7 +123,7 @@ function runFromMenu(action: () => void): void {
         class="icon-btn"
         :class="{ active: state.settings.treeVisible }"
         title="显示 / 隐藏文档树"
-        @click="state.settings.treeVisible = !state.settings.treeVisible"
+        @click="togglePane('treeVisible')"
       >
         <Icon name="sidebar" />
       </button>
@@ -177,6 +131,8 @@ function runFromMenu(action: () => void): void {
       <input
         v-if="activeMeta"
         class="doc-title"
+        aria-label="文档标题"
+        :title="activePath"
         :value="activeMeta.name"
         placeholder="未命名文档"
         @change="commitTitle"
@@ -197,11 +153,7 @@ function runFromMenu(action: () => void): void {
         <template v-else>{{ sizeLabel(activeMeta.bodySize) || '已保存' }}</template>
       </span>
 
-      <button class="icon-btn" title="导入 Markdown" @click="importInput?.click()">
-        <Icon name="upload" />
-      </button>
-      <input ref="importInput" type="file" accept=".md,.markdown,text/markdown" multiple hidden @change="chooseImport" />
-
+      <FileActions />
       <button
         v-if="activeMeta"
         class="icon-btn"
@@ -211,35 +163,6 @@ function runFromMenu(action: () => void): void {
       >
         <Icon name="key" />
       </button>
-      <button
-        v-if="activeMeta"
-        class="icon-btn"
-        title="复制为图片"
-        :disabled="state.busy"
-        @click="copyActiveAsImage()"
-      >
-        <Icon name="image" />
-      </button>
-      <button
-        v-if="activeMeta"
-        ref="downloadBtn"
-        class="icon-btn icon-btn-split"
-        :class="{ active: !!downloadMenu }"
-        title="下载为图片 / Markdown / PDF"
-        :disabled="state.busy"
-        @click="toggleDownloadMenu"
-      >
-        <Icon name="download" />
-        <Icon name="chevron-down" class="icon-btn-caret" />
-      </button>
-      <button
-        v-if="activeMeta"
-        class="icon-btn"
-        title="打印 / 导出 PDF（Ctrl+P）"
-        @click="printActive()"
-      >
-        <Icon name="printer" />
-      </button>
       <button class="icon-btn" title="设置" @click="emit('settings')">
         <Icon name="settings" />
       </button>
@@ -247,7 +170,7 @@ function runFromMenu(action: () => void): void {
         class="icon-btn"
         :class="{ active: state.settings.outlineVisible }"
         title="显示 / 隐藏大纲"
-        @click="state.settings.outlineVisible = !state.settings.outlineVisible"
+        @click="togglePane('outlineVisible')"
       >
         <Icon name="list" />
       </button>
@@ -263,31 +186,4 @@ function runFromMenu(action: () => void): void {
     </div>
   </section>
 
-  <!-- 和文档树的右键菜单同一套：挂在 body 层级，用全屏遮罩接住「点别处关闭」。
-       顶栏自己有 overflow 裁剪，菜单留在里面会被切掉。 -->
-  <Teleport to="body">
-    <div
-      v-if="downloadMenu"
-      style="position: fixed; inset: 0; z-index: 59"
-      @click="downloadMenu = null"
-      @contextmenu.prevent="downloadMenu = null"
-    >
-      <!-- translateX(-100%) 做右对齐：菜单宽度由内容决定，脚本里量不到。 -->
-      <div
-        class="ctx-menu"
-        :style="{ left: `${downloadMenu.x}px`, top: `${downloadMenu.y}px`, transform: 'translateX(-100%)' }"
-        @click.stop
-      >
-        <button class="ctx-item" @click="runFromMenu(() => exportActiveAsImage())">
-          <Icon name="image" />PNG 图片
-        </button>
-        <button class="ctx-item" @click="runFromMenu(() => exportNode(state.activeNodeId))">
-          <Icon name="markdown" />Markdown
-        </button>
-        <button class="ctx-item" @click="runFromMenu(() => printActive())">
-          <Icon name="printer" />PDF
-        </button>
-      </div>
-    </div>
-  </Teleport>
 </template>

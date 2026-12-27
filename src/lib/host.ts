@@ -151,6 +151,7 @@ function writeShim(key: string, value: unknown): void {
   try {
     globalThis.localStorage?.setItem(key, JSON.stringify(value));
   } catch (error) {
+    if (key !== SHIM_KV_KEY) throw new Error('浏览器本地存储不足或不可用，未能保存');
     console.error('[fundoc] 垫片写入失败', error);
   }
 }
@@ -212,7 +213,13 @@ function createShimDb(): Db {
       // 否则清理逻辑在本地永远是空转，测试会在生产不存在的路径上通过。
       const store = load();
       store[id] = { _id: id, _rev: '1-shim', _attachmentType: type, length: attachment.byteLength };
-      save(store);
+      try {
+        save(store);
+      } catch (error) {
+        delete attachments[id];
+        writeShim(SHIM_ATTACHMENT_KEY, attachments);
+        throw error;
+      }
       return { id, ok: true, rev: '1-shim' };
     },
     getAttachment(id) {

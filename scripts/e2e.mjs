@@ -340,25 +340,22 @@ async function main() {
       await session.waitForExpression('!document.querySelector(".sp-panel")');
     });
 
-    await check('下载下拉里就是图片 / Markdown / PDF 三项', async () => {
-      await session.evaluate(
-        'document.querySelector(\'.doc-head .icon-btn-split\').click(); true',
-      );
-      await session.waitForExpression('!!document.querySelector(".ctx-menu")');
+    await check('文件菜单提供恢复、导入、图片、Markdown 和打印', async () => {
+      await session.evaluate('document.querySelector(".doc-head .icon-btn-split").click(); true');
+      await session.waitForExpression('!!document.querySelector(".file-menu[open] .ctx-menu")');
       const labels = await session.evaluate(`
-        [...document.querySelectorAll('.ctx-menu .ctx-item')].map((item) => item.textContent.trim())
+        [...document.querySelectorAll('.file-menu[open] .ctx-menu .ctx-item')].map((item) => item.textContent.trim())
       `);
-      assert(labels.length === 3, `下拉里有 ${labels.length} 项：${labels.join(' / ')}`);
-      assert(labels[0].startsWith('PNG'), `第一项是「${labels[0]}」`);
-      assert(labels[1].startsWith('Markdown'), `第二项是「${labels[1]}」`);
-      assert(labels[2].startsWith('PDF'), `第三项是「${labels[2]}」`);
-      const wrapped = await session.evaluate(`[...document.querySelectorAll('.ctx-menu .ctx-item')].some(item => item.getBoundingClientRect().height > 30)`);
+      for (const label of ['恢复导出目录', '恢复 ZIP', '导入 Markdown', 'PNG', 'Markdown', '打印', '复制为图片']) {
+        assert(labels.some(item => item.startsWith(label)), `菜单缺少「${label}」`);
+      }
+      const wrapped = await session.evaluate(`[...document.querySelectorAll('.file-menu[open] .ctx-menu .ctx-item')].some(item => item.getBoundingClientRect().height > 30)`);
       assert(!wrapped, '下载选项发生换行');
       // 点遮罩要能收起来，否则它会一直挡着整个界面。
       await session.evaluate(
-        'document.querySelector(".ctx-menu").parentElement.click(); true',
+        'document.querySelector(".file-menu[open] .ctx-menu").parentElement.click(); true',
       );
-      await session.waitForExpression('!document.querySelector(".ctx-menu")');
+      await session.waitForExpression('!document.querySelector(".file-menu[open] .ctx-menu")');
     });
 
     await check('导出真的落下一个 .md 文件', async () => {
@@ -420,7 +417,7 @@ async function main() {
         };
         true
       `);
-      await session.evaluate('document.querySelector(\'.doc-head .icon-btn[title^="打印"]\').click()');
+      await pickDownload(session, '打印');
       const html = await session.waitForExpression('window.__printed', { timeout: 20_000 });
 
       assert(html.includes('katex'), '打印内容里没有渲染好的公式');
@@ -478,7 +475,7 @@ async function main() {
         origin: site.origin,
         permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
       });
-      await session.evaluate('document.querySelector(\'.doc-head .icon-btn[title="复制为图片"]\').click(); true');
+      await pickDownload(session, '复制为图片');
       const notice = await session.waitForExpression(
         '(() => { const el = document.querySelector(".banner-notice span"); const t = el && el.textContent.trim(); return t && !t.startsWith("正在生成") ? t : null; })()',
         { timeout: 40_000 },
@@ -516,9 +513,7 @@ async function main() {
       `);
 
       try {
-        await session.evaluate(
-          'document.querySelector(\'.doc-head .icon-btn[title="复制为图片"]\').click(); true',
-        );
+        await pickDownload(session, '复制为图片');
         const notice = await session.waitForExpression(
           '(() => { const el = document.querySelector(".banner-notice span"); const t = el && el.textContent.trim(); return t && !t.startsWith("正在生成") ? t : null; })()',
           { timeout: 40_000 },
@@ -532,7 +527,7 @@ async function main() {
         );
         assert(
           await session.evaluate(
-            '!document.querySelector(\'.doc-head .icon-btn[title="复制为图片"]\').disabled',
+            '!document.querySelector(\'.doc-head .icon-btn-split\').disabled',
           ),
           '出图结束了但按钮还是禁用的（busy 没清掉）',
         );
@@ -734,10 +729,10 @@ async function pickDownload(session, label) {
   await session.evaluate(
     'document.querySelector(\'.doc-head .icon-btn-split\').click(); true',
   );
-  await session.waitForExpression('!!document.querySelector(".ctx-menu")');
+  await session.waitForExpression('!!document.querySelector(".file-menu[open] .ctx-menu")');
   const clicked = await session.evaluate(`
     (() => {
-      const items = [...document.querySelectorAll('.ctx-menu .ctx-item')];
+      const items = [...document.querySelectorAll('.file-menu[open] .ctx-menu .ctx-item')];
       const target = items.find((item) => item.textContent.trim().startsWith(${JSON.stringify(label)}));
       if (!target) return items.map((item) => item.textContent.trim()).join(' / ');
       target.click();
@@ -746,7 +741,7 @@ async function pickDownload(session, label) {
   `);
   if (clicked !== true) throw new Error(`下拉里没有「${label}」，只有：${clicked}`);
   // 菜单点完就该收起来，否则遮罩会挡住后面所有点击。
-  await session.waitForExpression('!document.querySelector(".ctx-menu")');
+  await session.waitForExpression('!document.querySelector(".file-menu[open] .ctx-menu")');
 }
 
 /**

@@ -51,10 +51,11 @@ export function byteSize(value: unknown): number {
  * @returns 数据库返回的结果。
  * @throws 重试后仍然失败时抛出，带上数据库给的错误信息。
  */
-function putDocument(doc: DbDoc): DbResult {
+function putDocument(doc: DbDoc, createOnly = false): DbResult {
   const result = host.db.put(doc);
   if (!result?.error) return result;
 
+  if (createOnly) throw new Error(result.message || '新记录写入失败');
   const current = host.db.get(doc._id);
   if (!current) throw new Error(`写入失败：${result.message || result.name || '未知错误'}`);
 
@@ -86,9 +87,9 @@ export async function loadAllMeta(): Promise<NodeMeta[]> {
  * @param meta 要保存的节点元数据。
  * @returns 带最新 `_rev` 的元数据副本。
  */
-export function saveMeta(meta: NodeMeta): NodeMeta {
+export function saveMeta(meta: NodeMeta, createOnly = false): NodeMeta {
   const doc = clonePlain(meta) as unknown as DbDoc;
-  const result = putDocument(doc);
+  const result = putDocument(doc, createOnly);
   const saved = { ...meta, _rev: result.rev ?? meta._rev };
   return saved;
 }
@@ -119,8 +120,8 @@ export async function loadBody(nodeId: string): Promise<string> {
  * @returns 正文序列化后的字节数，供调用方写进 `meta.bodySize`。
  * @throws 超出 uTools 单条文档上限时抛出，不会进入 `put`。
  */
-export function saveBody(nodeId: string, markdown: string): number {
-  const existing = host.db.get(bodyId(nodeId));
+export function saveBody(nodeId: string, markdown: string, createOnly = false): number {
+  const existing = createOnly ? null : host.db.get(bodyId(nodeId));
   const doc: NodeBody & DbDoc = {
     _id: bodyId(nodeId),
     ...(existing?._rev ? { _rev: existing._rev } : {}),
@@ -137,20 +138,20 @@ export function saveBody(nodeId: string, markdown: string): number {
     );
   }
 
-  putDocument(doc);
+  putDocument(doc, createOnly);
   return bytes;
 }
 
 /** 删除某篇文档的正文记录；不存在则无动作。 */
 export function removeBody(nodeId: string): void {
   const doc = host.db.get(bodyId(nodeId));
-  if (doc) host.db.remove(doc);
+  if (doc && host.db.remove(doc)?.error) throw new Error('删除失败，请检查同步状态后重试');
 }
 
 /** 删除某个节点的元数据；不存在则无动作。 */
 export function removeMeta(nodeId: string): void {
   const doc = host.db.get(metaId(nodeId));
-  if (doc) host.db.remove(doc);
+  if (doc && host.db.remove(doc)?.error) throw new Error('删除失败，请检查同步状态后重试');
 }
 
 // ───────────────────────────── 设置 ─────────────────────────────
