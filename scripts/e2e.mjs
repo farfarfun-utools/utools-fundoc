@@ -213,6 +213,10 @@ async function main() {
       await session.waitForExpression('!!document.querySelector(".vditor-toolbar")');
       const text = await session.evaluate('document.querySelector(".vditor")?.innerText ?? ""');
       assert(text.includes('欢迎使用落笔成章'), '编辑器里没有正文');
+      const upload = await session.waitForExpression(
+        `document.querySelector('[data-type="upload"] input')?.getAttribute('aria-label')`,
+      );
+      assert(upload === '上传图片', '图片选择控件缺少名称');
     });
 
     await check('KaTeX 公式渲染出来了', async () => {

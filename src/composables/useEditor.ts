@@ -125,6 +125,7 @@ export function createEditor(
     },
     after: () => {
       ready = true;
+      element.querySelector('[data-type="upload"] input[type="file"]')?.setAttribute('aria-label', '上传图片');
       // 在 after 里安装，而不是 createEditor 返回后：分屏的 textarea 和预览区都是
       // Vditor 构造过程中建的，只有这时候才查得到。
       if (settings.mode === 'sv') scrollSync = installScrollSync(element, () => vditor.getValue());
