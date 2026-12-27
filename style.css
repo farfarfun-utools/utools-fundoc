@@ -26,7 +26,7 @@
 
   --text: #3d4854;
   --text-strong: #222c36;
-  --muted: #848d9a;
+  --muted: #566479;
   --placeholder: #a9b0bd;
   /* 正文链接。Vditor 没给 .vditor-reset a 定颜色，不管就是浏览器默认的 #0000EE。
      试过主色同族的深青（#0f7f96），在灰底上发闷、看着更像深灰绿而不是链接 ——
@@ -505,7 +505,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 6px;
   margin: 2px 1px;
   border-radius: 6px;
-  opacity: .66;
+  opacity: 1;
   transition: opacity var(--ease), color var(--ease), background var(--ease);
 }
 :root .vditor-toolbar__item .vditor-tooltipped:hover,
@@ -1089,3 +1089,38 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   word-break: break-word;
 }
 .fundoc-shot-page img { max-width: 100%; }
+
+/* 编辑区实际宽度还会受左右栏影响。 */
+.pane-main { container-type: inline-size; }
+.doc-head .icon-btn-split { width: auto; min-width: 48px; gap: 4px; font-size: 13px; white-space: nowrap; }
+:root .vditor-toolbar > .vditor-toolbar__item { padding: 0; }
+@container (max-width: 580px) {
+  .doc-path { display: none; }
+  .doc-head { gap: 2px; padding-inline: 5px; }
+}
+@container (max-width: 389px) {
+  :root .vditor-toolbar { padding-inline: 4px !important; }
+  :root .vditor-counter { display: none; }
+}
+@container (max-width: 310px) {
+  :root .vditor-toolbar__item .vditor-tooltipped { margin-inline: 0; width: 26px; }
+  .doc-state:not(.dirty) { padding-inline: 3px; }
+}
+@media (max-width: 739px) {
+  .shell-body { position: relative; }
+  .resizer { display: none; }
+  .pane-tree, .pane-outline {
+    position: absolute;
+    top: 42px;
+    bottom: 0;
+    z-index: 10;
+    max-width: 80vw;
+    box-shadow: var(--float-shadow);
+  }
+  .pane-tree { left: 0; }
+  .pane-outline { right: 0; }
+}
+@media (min-width: 740px) {
+  .shell-body:has(.pane-tree):has(.pane-outline) :is(.pane-tree, .pane-outline) { max-width: calc(50vw - 165px); }
+  .pane-tree, .pane-outline { max-width: calc(100vw - 330px); }
+}

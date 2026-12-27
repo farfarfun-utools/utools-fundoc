@@ -1,9 +1,10 @@
 // 全局状态与所有写库动作。界面组件只读 state、只调这里的函数，不直接碰 storage/host。
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, shallowRef, watch } from 'vue';
 import { nanoid } from 'nanoid';
 import { host } from '../lib/host';
 import {
   bodyId,
+  metaId,
   byteSize,
   loadAllMeta,
   loadBody,
@@ -37,11 +38,12 @@ import {
 } from '../lib/asset';
 import { settleWithin, timeoutError } from '../lib/deadline';
 import { buildExportPlan, sanitizeSegment, type ExportIO } from '../lib/export';
+import { writeRestore, type RestorePlan } from '../lib/restore';
 import { deliverBytes, deliverPlan } from '../lib/export-sink';
 import { numberHeadings } from '../lib/heading-number';
 import { printDocument } from '../lib/print';
 import { snapshotMarkdown, type Snapshot } from '../lib/snapshot';
-import { nodeIdFromFeatureCode, reconcileFeatures, unregisterFeature } from '../lib/keyword';
+import { nodeIdFromFeatureCode, reconcileFeatures } from '../lib/keyword';
 import { firstHeading, parseOutline } from '../lib/outline';
 import { searchDocs } from '../lib/search';
 import type { NodeMeta, NodeType, Settings } from '../lib/types';
@@ -157,6 +159,18 @@ let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 let openToken = 0;
 /** 外部请求打开某篇文档（来自 onPluginEnter 的关键词跳转）。 */
 const pendingOpen = ref<string | null>(null);
+const deleted = shallowRef<RestorePlan['items']>([]);
+type Revision = { nodeId: string; markdown: string; time: number; label: string };
+const revisions = shallowRef<Revision[]>([]);
+const currentRevisions = computed(() => revisions.value.filter(r => r.nodeId === state.activeNodeId));
+type ImportFile = { name: string; read: () => Promise<string | null> };
+const importResult = shallowRef<{ imported: string[]; skipped: string[]; failed: ImportFile[] } | null>(null);
+
+function remember(markdown: string, label: string): void {
+  const nodeId = state.activeNodeId;
+  if (!nodeId || currentRevisions.value[0]?.markdown === markdown) return;
+  revisions.value = [{ nodeId, markdown, label, time: Date.now() }, ...revisions.value.slice(0, 9)];
+}
 
 const tree = computed(() => buildTree(state.metas));
 const activeMeta = computed(() =>
@@ -319,6 +333,7 @@ function setMarkdown(markdown: string): void {
   // 存进库等于存了个死链接。
   const storable = toStorable(markdown);
   if (storable === state.markdown) return;
+  if (!state.dirty) remember(state.markdown, '编辑前');
   state.markdown = storable;
   state.dirty = true;
 
@@ -473,58 +488,98 @@ function moveNode(nodeId: string, parentId: string | null, beforeNodeId: string 
   return commitMeta({ ...meta, parentId, order });
 }
 
-/**
- * 删除节点。目录会连带删除全部子孙。
- *
- * 顺序是刻意的：先摘关键词入口，再删正文和元数据。中途失败也不会留下
- * "能搜到但打不开"的死入口。
- *
- * @param nodeId 要删除的节点。
- */
-async function deleteNode(nodeId: string): Promise<void> {
-  const meta = state.metas.find((m) => m.nodeId === nodeId);
-  if (!meta) return;
-
-  const victims = [meta, ...descendantsOf(state.metas, nodeId)];
-  const gone = new Set(victims.map((v) => v.nodeId));
-  const deletingActive = Boolean(state.activeNodeId && gone.has(state.activeNodeId));
-  if (deletingActive) {
-    // 先清掉防抖定时器和脏标记再 await loadBody，防止自动保存把正在删除的当前文档复活写回库里。
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-    }
-    state.dirty = false;
+function restoreBackup(plan: RestorePlan, keywords = true): boolean {
+  let saved: NodeMeta[];
+  try {
+    saved = writeRestore(plan, state.metas, keywords);
+  } catch (error) {
+    notify(error instanceof Error ? error.message : '恢复失败');
+    return false;
   }
-  const assetIds = new Set<string>();
-
-  for (const victim of victims) {
-    if (victim.type === 'doc') {
-      if (host.native) unregisterFeature(victim.nodeId);
-      const markdown = await loadBody(victim.nodeId);
-      for (const id of collectAssetIds(markdown)) assetIds.add(id);
-      removeBody(victim.nodeId);
-    }
-    removeMeta(victim.nodeId);
+  state.metas.push(...saved);
+  if (saved[0].type === 'dir') state.expanded.push(saved[0].nodeId);
+  if (saved[0].parentId && !state.expanded.includes(saved[0].parentId)) state.expanded.push(saved[0].parentId);
+  notify(`已恢复「${saved[0].name}」，共 ${saved.length} 项`);
+  if (host.native) {
+    try { reconcileFeatures(state.metas); } catch { notify('内容已恢复，请检查关键词注册状态'); }
   }
-
-  state.metas = state.metas.filter((m) => !gone.has(m.nodeId));
-  state.expanded = state.expanded.filter((id) => !gone.has(id));
-
-  if (deletingActive) {
-    state.dirty = false; // 文档已经删了，别再把内容写回去
-    state.activeNodeId = null;
-    await openNode(firstDocId());
-  }
-  if (assetIds.size) await removeUnreferencedAssets([...assetIds]);
+  return true;
 }
 
-/**
- * 设置某篇文档的关键词。
- * @param nodeId 文档标识。
- * @param enabled 开关。
- * @param keywords 自定义关键词；空数组表示用标题兜底。
- */
+function undoDelete(): void {
+  if (!deleted.value.length) return;
+  const ids = new Map(deleted.value.map(({ meta }) => [meta.nodeId, nanoid()]));
+  const items = deleted.value.map(({ meta, markdown }) => {
+    const nodeId = ids.get(meta.nodeId)!;
+    const parentId = meta.parentId && (ids.get(meta.parentId) ??
+      state.metas.find(m => m.nodeId === meta.parentId && m.type === 'dir')?.nodeId ?? null);
+    return { meta: { ...meta, _id: metaId(nodeId), _rev: undefined, parentId, nodeId }, markdown };
+  });
+  if (restoreBackup({ items, images: new Map(), warnings: [], missing: [] })) deleted.value = [];
+}
+
+async function deleteNode(nodeId: string): Promise<void> {
+  flush();
+  const meta = state.metas.find(m => m.nodeId === nodeId);
+  if (!meta) return;
+  const victims = [meta, ...descendantsOf(state.metas, nodeId)];
+  const gone = new Set(victims.map(v => v.nodeId));
+  const deletingActive = !!state.activeNodeId && gone.has(state.activeNodeId);
+  if (deletingActive && (state.dirty || state.conflict)) {
+    notify('请先保存当前文档或处理同步冲突');
+    return;
+  }
+
+  const items: RestorePlan['items'] = [];
+  try {
+    for (const victim of victims) {
+      const markdown = victim.type === 'doc' ? host.db.get(bodyId(victim.nodeId))?.markdown : undefined;
+      if (victim.type === 'doc' && typeof markdown !== 'string') throw new Error('正文未同步完整，已取消删除');
+      items.push({ meta: victim, markdown: typeof markdown === 'string' ? markdown : undefined });
+    }
+  } catch (error) {
+    notify(error instanceof Error ? error.message : '读取失败，已取消删除');
+    return;
+  }
+
+  try {
+    for (const { meta: victim } of [...items].reverse()) {
+      if (victim.type === 'doc') removeBody(victim.nodeId);
+      removeMeta(victim.nodeId);
+    }
+  } catch {
+    try {
+      for (const { meta: victim, markdown } of items) {
+        if (markdown !== undefined && !host.db.get(bodyId(victim.nodeId))) saveBody(victim.nodeId, markdown, true);
+        if (!host.db.get(victim._id)) saveMeta({ ...victim, _rev: undefined }, true);
+      }
+      notify('删除失败，已还原文档');
+    } catch {
+      deleted.value = items;
+      notify('删除中断，可在文件菜单中撤销删除以找回副本');
+    }
+    await reload({ keepActive: true });
+    return;
+  }
+
+  const previous = deleted.value;
+  deleted.value = items;
+  revisions.value = revisions.value.filter(r => !gone.has(r.nodeId));
+  state.metas = state.metas.filter(m => !gone.has(m.nodeId));
+  state.expanded = state.expanded.filter(id => !gone.has(id));
+  if (deletingActive) {
+    state.activeNodeId = null;
+    setMarkdownExternal('');
+    await openNode(firstDocId());
+  }
+  notify('已删除，可在文件菜单撤销最近一次删除');
+  try {
+    if (host.native) reconcileFeatures(state.metas);
+    const ids = previous.flatMap(item => collectAssetIds(item.markdown ?? ''));
+    if (ids.length) await removeUnreferencedAssets([...new Set(ids)]);
+  } catch { notify('已删除，部分关键词或旧图片未清理'); }
+}
+
 function setKeywords(nodeId: string, enabled: boolean, keywords: string[]): void {
   const meta = state.metas.find((m) => m.nodeId === nodeId);
   if (!meta) return;
@@ -552,6 +607,8 @@ async function removeUnreferencedAssets(candidates: string[]): Promise<number> {
   const bodies = docs.map((doc) => typeof doc.markdown === 'string' ? doc.markdown : '');
   if (state.activeNodeId) bodies.push(state.markdown);
   if (state.conflict) bodies.push(state.conflict.remoteMarkdown);
+  for (const item of deleted.value) if (item.markdown) bodies.push(item.markdown);
+  for (const revision of revisions.value) bodies.push(revision.markdown);
   const unused = findOrphanAssets(bodies, candidates);
   removeAssets(unused);
   return unused.length;
@@ -572,48 +629,32 @@ async function exportNode(rootId: string | null): Promise<void> {
     return;
   }
 
-  // buildExportPlan 是同步的（纯函数才好单测），而 loadBody 是异步的，所以先把正文读出来。
+  // 使用同一批元数据和正文。尚未同步的正文不能当成空文件写进备份。
+  const activeId = state.activeNodeId;
+  const draft = state.dirty ? state.markdown : undefined;
+  const metas = [...state.metas];
+  const scope = rootId ? metas.filter(m => m.nodeId === rootId).concat(descendantsOf(metas, rootId)) : metas;
   const bodies = new Map<string, string>();
-  const prefetch = async (ids: string[]): Promise<void> => {
-    const loaded = await Promise.all(ids.map((id) => loadBody(id)));
-    ids.forEach((id, index) => bodies.set(id, loaded[index]));
-  };
-
-  const scope = rootId
-    ? [state.metas.find((m) => m.nodeId === rootId)!, ...descendantsOf(state.metas, rootId)]
-    : state.metas;
-  await prefetch(scope.filter((m) => m.type === 'doc').map((m) => m.nodeId));
-
-  /**
-   * 计划里出现了但没预读到的文档。
-   *
-   * 正常不会有：上面是按 parentId 收集的，而 buildExportPlan 走的是 buildTree 修过的树 ——
-   * 同步事故留下的环会被提到根下，于是「子树里多出几篇」是可能的。这里把它们记下来再读一遍，
-   * 而不是当成空文档导出去（备份里出现空文件是最坏的结果）。
-   */
-  const absent = new Set<string>();
+  try {
+    await Promise.all(scope.filter(m => m.type === 'doc').map(async meta => {
+      const markdown = meta.nodeId === activeId && draft !== undefined
+        ? draft : (await host.db.promises.get(bodyId(meta.nodeId)))?.markdown;
+      if (typeof markdown !== 'string') throw new Error(`「${meta.name}」正文不完整，已取消导出，请检查同步状态`);
+      bodies.set(meta.nodeId, markdown);
+    }));
+  } catch (error) {
+    notify(error instanceof Error ? error.message : '读取失败，已取消导出');
+    return;
+  }
   const io: ExportIO = {
-    bodyOf: (nodeId) => {
-      const body = bodies.get(nodeId);
-      if (body === undefined) {
-        absent.add(nodeId);
-        return '';
-      }
-      return body;
-    },
+    bodyOf: (nodeId) => bodies.get(nodeId) ?? '',
     assetOf: (assetId) => {
       const bytes = host.db.getAttachment(assetDocId(assetId));
       if (!bytes) return null;
       return { bytes, mime: host.db.getAttachmentType(assetDocId(assetId)) ?? 'image/png' };
     },
   };
-
-  let plan = buildExportPlan(state.metas, rootId, io);
-  if (absent.size) {
-    await prefetch([...absent]);
-    plan = buildExportPlan(state.metas, rootId, io);
-  }
-
+  const plan = buildExportPlan(metas, rootId, io);
   const outcome = deliverPlan(plan);
   if (outcome.status === 'cancelled') return;
   if (outcome.status === 'failed') {
@@ -622,7 +663,8 @@ async function exportNode(rootId: string | null): Promise<void> {
   }
 
   const missing = plan.missingAssets ? `，有 ${plan.missingAssets} 张图片在库里已丢失` : '';
-  notify(`已导出到 ${outcome.target}${missing}`);
+  const local = activeId && draft !== undefined && bodies.has(activeId) ? '，已包含本机未保存版本' : '';
+  notify(`已导出到 ${outcome.target}${missing}${local}`);
   if (outcome.revealable) host.bridge?.showInFolder(outcome.target);
 }
 
@@ -717,7 +759,7 @@ async function copyActiveAsImage(): Promise<void> {
   notify(
     copied
       ? `已复制为图片（${shot.width}×${shot.height}）${warning}`
-      : '复制失败：拿不到剪贴板权限，可以改用「下载 → 图片」',
+      : '复制失败：拿不到剪贴板权限，可以改用「文件 → PNG 图片」',
   );
 }
 
@@ -743,6 +785,14 @@ async function exportActiveAsImage(): Promise<void> {
 }
 
 // ───────────────────────────── 展开 / 设置 ─────────────────────────────
+
+function togglePane(key: 'treeVisible' | 'outlineVisible'): void {
+  const visible = !state.settings[key];
+  if (visible && globalThis.matchMedia?.('(max-width: 739px)').matches) {
+    state.settings[key === 'treeVisible' ? 'outlineVisible' : 'treeVisible'] = false;
+  }
+  state.settings[key] = visible;
+}
 
 function toggleExpanded(nodeId: string): void {
   const index = state.expanded.indexOf(nodeId);
@@ -771,17 +821,18 @@ watch(
  */
 async function handleDbPull(docs: DbDoc[]): Promise<void> {
   const metaChanged = docs.some((doc) => nodeIdFromMetaId(doc._id) !== null);
-  const activeBodyChanged = docs.some(
-    (doc) => state.activeNodeId && nodeIdFromBodyId(doc._id) === state.activeNodeId,
-  );
+  const activeId = state.activeNodeId;
+  const activeBodyChanged = docs.some(doc => nodeIdFromBodyId(doc._id) === activeId);
 
   if (metaChanged) await reload({ keepActive: true });
 
-  if (!activeBodyChanged || !state.activeNodeId) return;
+  if (!activeBodyChanged || !activeId) return;
 
-  const remote = await loadBody(state.activeNodeId);
+  const remote = await loadBody(activeId);
+  if (activeId !== state.activeNodeId) return;
   if (!state.dirty) {
     // 本地没有未保存改动，直接跟上远端。
+    if (remote !== state.markdown) remember(state.markdown, '同步前');
     setMarkdownExternal(remote);
     notify('此文档已在其他设备更新，内容已同步');
     return;
@@ -792,6 +843,7 @@ async function handleDbPull(docs: DbDoc[]): Promise<void> {
 
 /** 冲突时保留本地版本：带最新 `_rev` 覆盖写回去。 */
 function resolveConflictKeepLocal(): void {
+  if (state.conflict) remember(state.conflict.remoteMarkdown, '远端版本');
   state.conflict = null;
   state.dirty = true;
   flush();
@@ -828,30 +880,31 @@ function requestOpen(nodeId: string): void {
  * 把本地 Markdown 文件导入成文档。
  * @param files uTools 匹配到的文件列表。
  */
-async function importDocuments(files: { name: string; read: () => Promise<string | null> }[]): Promise<void> {
-  let imported = 0;
+async function importDocuments(files: ImportFile[]): Promise<void> {
+  const result = { imported: [] as string[], skipped: [] as string[], failed: [] as ImportFile[] };
   let last: string | null = null;
   for (const file of files) {
-    if (!/\.(md|markdown)$/i.test(file.name)) continue;
-    let markdown: string | null;
-    try {
-      markdown = await file.read();
-    } catch {
-      markdown = null;
-    }
-    if (markdown === null) {
-      notify(`读不了 ${file.name}`);
+    if (!/\.(md|markdown)$/i.test(file.name)) {
+      result.skipped.push(file.name);
       continue;
     }
-    const name = firstHeading(markdown) || file.name.replace(/\.(md|markdown)$/i, '');
-    const nodeId = await createNode('doc', null, { name, markdown, open: false });
-    if (nodeId) {
-      imported += 1;
-      last = nodeId;
-    }
+    try {
+      const markdown = await file.read();
+      if (markdown !== null) {
+        const name = firstHeading(markdown) || file.name.replace(/\.(md|markdown)$/i, '');
+        const nodeId = await createNode('doc', null, { name, markdown, open: false });
+        if (nodeId) {
+          result.imported.push(file.name);
+          last = nodeId;
+          continue;
+        }
+      }
+    } catch { /* 逐个保留失败项，以便重试 */ }
+    result.failed.push(file);
   }
   if (last) await openNode(last);
-  if (imported) notify(`已导入 ${imported} 篇文档`);
+  importResult.value = result;
+  notify(`导入 ${result.imported.length} 篇，跳过 ${result.skipped.length} 项，失败 ${result.failed.length} 项`);
 }
 
 async function importFiles(files: MatchFile[]): Promise<void> {
@@ -958,6 +1011,11 @@ export function useDocs() {
     renameNode,
     moveNode,
     deleteNode,
+    deleted,
+    undoDelete,
+    restoreBackup,
+    currentRevisions,
+    importResult,
     setKeywords,
     cleanOrphanAssets,
     exportNode,
@@ -966,6 +1024,7 @@ export function useDocs() {
     exportActiveAsImage,
     importDocuments,
     toggleExpanded,
+    togglePane,
     resolveConflictKeepLocal,
     resolveConflictKeepBoth,
     notify,

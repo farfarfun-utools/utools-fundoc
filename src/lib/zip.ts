@@ -165,3 +165,44 @@ export function createZip(entries: ZipEntry[], now = new Date()): Uint8Array {
 
   return writer.bytes;
 }
+
+/** 只接受 createZip 写出的 UTF-8、无压缩、单卷布局。 */
+export function readExportZip(bytes: Uint8Array): ZipEntry[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  const u16 = (pos: number) => view.getUint16(pos, true);
+  const u32 = (pos: number) => view.getUint32(pos, true);
+  const invalid = new Error('ZIP 已损坏或格式不支持，请解压后选择导出目录');
+  const end = bytes.length - 22;
+  if (end < 0 || u32(end) !== 0x06054b50 || u32(end + 4) || u16(end + 20)) throw invalid;
+  const count = u16(end + 10);
+  const centralStart = u32(end + 16);
+  if (count !== u16(end + 8) || centralStart + u32(end + 12) !== end) throw invalid;
+  const entries: ZipEntry[] = [];
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let local = 0;
+  let central = centralStart;
+  for (let i = 0; i < count; i++) {
+    if (local + 30 > centralStart || central + 46 > end ||
+        u32(local) !== 0x04034b50 || u32(central) !== 0x02014b50 ||
+        u32(central + 42) !== local || u16(local + 6) !== 0x0800 ||
+        u16(local + 8) || u16(local + 28) || u32(central + 30) || u16(central + 34)) throw invalid;
+
+    const len = u16(local + 26);
+    const start = local + 30 + len;
+    const next = start + u32(local + 18);
+    const centralEnd = central + 46 + len;
+    if (next > centralStart || centralEnd > end || u32(local + 18) !== u32(local + 22)) throw invalid;
+    // 版本、标志、压缩方式、时间、CRC、大小、名称长度和名称须与中央目录一致。
+    if (!bytes.subarray(local + 4, local + 30).every((b, j) => b === bytes[central + 6 + j])) throw invalid;
+    const name = bytes.subarray(local + 30, start);
+    if (!name.every((b, j) => b === bytes[central + 46 + j])) throw invalid;
+    const path = decoder.decode(name);
+    const data = bytes.subarray(start, next);
+    if (crc32(data) !== u32(local + 14) || (path.endsWith('/') && data.length)) throw invalid;
+    entries.push({ path, bytes: data });
+    local = next;
+    central = centralEnd;
+  }
+  if (central !== end || local !== centralStart) throw invalid;
+  return entries;
+}

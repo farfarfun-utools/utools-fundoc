@@ -19,7 +19,7 @@ export const MANIFEST_NAME = 'fundoc.json';
 export const MANIFEST_VERSION = 1;
 
 export type ManifestNode = {
-  /** 原节点 nodeId。导入时**只在库里没被占用时复用**，让还原后的关键词入口接着生效。 */
+  /** 原节点 nodeId。恢复时另建 ID，按关键词配置重新注册入口。 */
   nodeId: string;
   type: NodeType;
   /** 节点名。可能和文件名不同（文件名洗过：去掉非法字符、同层去重、限长）。 */
@@ -65,7 +65,7 @@ function parseNode(raw: unknown): ManifestNode | null {
   if (type !== 'dir' && type !== 'doc') return null;
   if (typeof name !== 'string' || typeof path !== 'string' || !path) return null;
   if (typeof order !== 'number' || !Number.isFinite(order)) return null;
-  if (typeof createdAt !== 'number' || typeof updatedAt !== 'number') return null;
+  if (typeof createdAt !== 'number' || !Number.isFinite(createdAt) || typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) return null;
 
   const keywords = Array.isArray(raw.keywords)
     ? raw.keywords.filter((word): word is string => typeof word === 'string')
@@ -105,7 +105,7 @@ export function parseManifest(text: string): Manifest | null {
   }
   if (!isPlainObject(raw)) return null;
   // 版本号不认就不认，不要按旧字段猜新结构。
-  if (typeof raw.fundoc !== 'number' || raw.fundoc > MANIFEST_VERSION || raw.fundoc < 1) {
+  if (raw.fundoc !== MANIFEST_VERSION) {
     return null;
   }
   if (!Array.isArray(raw.nodes)) return null;

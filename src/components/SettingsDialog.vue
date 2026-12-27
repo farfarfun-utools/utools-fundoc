@@ -28,6 +28,8 @@ async function clean(): Promise<void> {
   cleaning.value = true;
   try {
     await cleanOrphanAssets();
+  } catch {
+    state.notice = '清理未完成，请检查同步状态';
   } finally {
     cleaning.value = false;
   }

@@ -5,6 +5,7 @@
 // 「插到某行之前 / 之后 / 放进某个目录里」三者间判定，一维列表上算起来干净得多，
 // 递归组件还得层层转发 drag 事件。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { descendantsOf } from '../lib/tree';
 import Icon from './Icon.vue';
 import { useDocs } from '../composables/useDocs';
 import { useSearch } from '../composables/useSearch';
@@ -112,8 +113,9 @@ async function menuDelete(): Promise<void> {
   const node = menu.value?.node;
   menu.value = null;
   if (!node) return;
-  const extra = node.type === 'dir' ? '及其中全部内容' : '';
-  if (!window.confirm(`确定删除「${node.name}」${extra}？此操作不可撤销。`)) return;
+  const items = [node, ...descendantsOf(state.metas, node.nodeId)];
+  const count = items.filter(m => m.type === 'doc').length;
+  if (!window.confirm(`确定删除「${node.name}」？涉及 ${count} 篇文档、${items.length - count} 个目录。\n本次会话只能撤销最近一次删除，将替换之前的撤销记录。`)) return;
   await deleteNode(node.nodeId);
 }
 
